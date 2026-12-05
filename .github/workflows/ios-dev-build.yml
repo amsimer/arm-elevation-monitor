@@ -1,0 +1,78 @@
+# Unsigned iOS development build (fallback for the free Apple ID, SPEC.md Section 6).
+#
+# EAS cannot sign iPhone builds without a paid Apple Developer team, so this
+# workflow builds the development client on a GitHub macOS runner WITHOUT
+# signing. The resulting .ipa is signed and installed on the iPhone with
+# Sideloadly (free Apple ID, valid for 7 days).
+#
+# Debug configuration: the development client loads the JavaScript from the
+# dev server on the PC (`npx expo start --host lan`), so a new build is only
+# needed when native code or app.json changes, not for normal code changes.
+name: iOS development build (unsigned)
+
+on:
+  workflow_dispatch: # started by hand only (Actions tab -> Run workflow)
+
+jobs:
+  build:
+    # SDK 58 needs Xcode >= 26.4; the macos-26 image's default Xcode is 26.6.
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      CI: "1" # no interactive prompts
+      EXPO_NO_GIT_STATUS: "1" # prebuild runs on a fresh checkout
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22 (SDK 58 minimum 22.13)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install JavaScript dependencies
+        run: npm ci
+
+      - name: Show the Xcode version
+        run: xcodebuild -version
+
+      # Continuous Native Generation: ios/ is created here on the runner from
+      # app.json and the config plugins; it never exists in the repository.
+      - name: Generate the native iOS project
+        run: npx expo prebuild --platform ios --clean --no-install
+
+      - name: Install CocoaPods
+        working-directory: ios
+        run: pod install
+
+      - name: Build the app without code signing
+        run: |
+          WORKSPACE=$(ls -d ios/*.xcworkspace | head -n 1)
+          SCHEME=$(basename "$WORKSPACE" .xcworkspace)
+          echo "SCHEME=$SCHEME" >> "$GITHUB_ENV"
+          xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Debug \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath ios/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      # An .ipa is a zip file with the .app inside a Payload/ folder.
+      - name: Package the .ipa
+        run: |
+          mkdir -p Payload
+          cp -R "ios/build/Build/Products/Debug-iphoneos/$SCHEME.app" Payload/
+          zip -qry ArmElevation-dev-unsigned.ipa Payload
+
+      - name: Upload the .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: ArmElevation-dev-unsigned
+          path: ArmElevation-dev-unsigned.ipa
+          retention-days: 7
